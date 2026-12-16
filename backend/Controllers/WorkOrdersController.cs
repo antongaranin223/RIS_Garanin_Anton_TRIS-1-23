@@ -39,17 +39,28 @@ public class WorkOrdersController : ControllerBase
 
     // GET /api/work-orders → 200 и массив; пустой список — 200 и [], не 404.
     [HttpGet]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
     [ProducesResponseType<IEnumerable<WorkOrderResponse>>(StatusCodes.Status200OK)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
-    public ActionResult<IEnumerable<WorkOrderResponse>> GetAll() =>
-        Ok(_service.GetAll().Select(WorkOrderResponse.From));
+    public async Task<ActionResult<IEnumerable<WorkOrderResponse>>> GetAll(
+        [FromQuery] string? status, [FromQuery] int? equipmentId, [FromQuery] bool mine, CancellationToken ct)
+    {
+        if (status is not null && !Backend.Models.WorkOrderStatuses.All.Contains(status))
+        {
+            ModelState.AddModelError("status", "Неизвестный статус заявки");
+            return ValidationProblem(title: ValidationResponses.Title, modelStateDictionary: ModelState);
+        }
+
+        var filter = new WorkOrderFilter(status, equipmentId, mine ? User.GetUserId() : null);
+        return Ok((await _service.GetAllAsync(filter, ct)).Select(WorkOrderResponse.From));
+    }
 
     // GET /api/work-orders/{id} → 200 или 404.
     [HttpGet("{id:int}")]
     [ProducesResponseType<WorkOrderResponse>(StatusCodes.Status200OK)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
-    public ActionResult<WorkOrderResponse> GetById(int id) => ToResponse(_service.GetById(id));
+    public async Task<ActionResult<WorkOrderResponse>> GetById(int id, CancellationToken ct) => ToResponse(await _service.GetByIdAsync(id, ct));
 
     // POST /api/work-orders → 201 + Location; 400 при плохих полях; 401 без входа; 403 слесарю и начальнику цеха.
     [HttpPost]
@@ -60,14 +71,14 @@ public class WorkOrdersController : ControllerBase
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status500InternalServerError)]
-    public ActionResult<WorkOrderResponse> Create(
+    public async Task<ActionResult<WorkOrderResponse>> Create(
         CreateWorkOrderRequest request,
-        [FromHeader(Name = FailureHeader)] string? simulateFailure)
+        [FromHeader(Name = FailureHeader)] string? simulateFailure, CancellationToken ct)
     {
         try
         {
             // Автор — из токена (User.GetUserId()), клиент не может подставить чужой id.
-            var result = _service.Create(request, User.GetUserId(), _env.IsDevelopment() && simulateFailure == "1");
+            var result = await _service.CreateAsync(request, User.GetUserId(), _env.IsDevelopment() && simulateFailure == "1", ct);
             if (!result.IsSuccess)
             {
                 return ToResponse(result);
@@ -76,7 +87,7 @@ public class WorkOrdersController : ControllerBase
             var created = WorkOrderResponse.From(result.Value!);
             return CreatedAtAction(nameof(GetById), new { id = created.Id }, created);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             // Неожиданный сбой: разработчику — одна строка в логе (операция, ключ, тип ошибки),
             // без тела запроса целиком. Клиенту — безопасный ProblemDetails без stack trace и путей.
@@ -99,8 +110,8 @@ public class WorkOrdersController : ControllerBase
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
-    public ActionResult<WorkOrderResponse> Assign(int id, AssignWorkOrderRequest request) =>
-        ToResponse(_service.Assign(id, request.AssigneeUserId!.Value, User.GetUserId()));
+    public async Task<ActionResult<WorkOrderResponse>> Assign(int id, AssignWorkOrderRequest request, CancellationToken ct) =>
+        ToResponse(await _service.AssignAsync(id, request.AssigneeUserId!.Value, User.GetUserId(), ct));
 
     // PATCH /api/work-orders/{id}/status — только смена статуса; исполнитель не меняется.
     // Роль здесь атрибутом не ограничить: кто может, зависит от перехода и от того, чья это заявка, —
@@ -112,8 +123,8 @@ public class WorkOrdersController : ControllerBase
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
-    public ActionResult<WorkOrderResponse> ChangeStatus(int id, ChangeWorkOrderStatusRequest request) =>
-        ToResponse(_service.ChangeStatus(id, request.Status!, User.GetUserId()));
+    public async Task<ActionResult<WorkOrderResponse>> ChangeStatus(int id, ChangeWorkOrderStatusRequest request, CancellationToken ct) =>
+        ToResponse(await _service.ChangeStatusAsync(id, request.Status!, User.GetUserId(), ct));
 
     // Ожидаемые исходы сервиса → коды HTTP. В лог не пишем как ошибку: это не авария.
     private ActionResult<WorkOrderResponse> ToResponse(ServiceResult<Backend.Models.WorkOrder> result)

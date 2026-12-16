@@ -363,8 +363,9 @@ namespace backend.Migrations
                         .IsUnique()
                         .HasDatabaseName("work_orders_number_key");
 
-                    b.HasIndex("Status")
-                        .HasDatabaseName("work_orders_status_idx");
+                    b.HasIndex("Status", "CreatedAt", "Id")
+                        .IsDescending(false, true, true)
+                        .HasDatabaseName("work_orders_status_created_at_idx");
 
                     b.ToTable("work_orders", null, t =>
                         {

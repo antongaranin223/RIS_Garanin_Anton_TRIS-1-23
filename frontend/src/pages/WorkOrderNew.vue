@@ -22,7 +22,7 @@ const formError = ref('')
 const isSubmitting = ref(false)
 
 // Справочник оборудования для выпадающего списка (GET /api/equipment).
-// Не загрузился (mock, нет связи) — показываем обычное поле для номера equipmentId, как в ЛР5.
+// Не загрузился (нет связи) — показываем обычное поле для номера equipmentId, как в ЛР5.
 const equipment = ref([])
 const equipmentLoadFailed = ref(false)
 onMounted(async () => {

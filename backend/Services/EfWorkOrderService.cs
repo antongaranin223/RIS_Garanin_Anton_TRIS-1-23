@@ -16,39 +16,46 @@ public class EfWorkOrderService(AppDbContext db, ILogger<EfWorkOrderService> log
     // Имя UNIQUE-индекса на work_orders.number (AppDbContext, schema.sql).
     private const string NumberUniqueConstraint = "work_orders_number_key";
 
-    public IReadOnlyList<WorkOrder> GetAll() =>
-        // SELECT … FROM work_orders AS w LEFT JOIN users AS u ON u.id = w.assignee_user_id
-        // ORDER BY w.created_at DESC, w.id DESC
-        db.WorkOrders
-            .AsNoTracking()               // только чтение: EF не следит за изменениями
-            .Include(w => w.Assignee)     // ФИО исполнителя для ответа — JOIN, а не второй запрос
-            .OrderByDescending(w => w.CreatedAt)
-            .ThenByDescending(w => w.Id)
-            .ToList();
+    private IQueryable<WorkOrder> WithDetails() => db.WorkOrders
+        .Include(w => w.Assignee)
+        .Include(w => w.CreatedBy)
+        .Include(w => w.Equipment).ThenInclude(e => e!.Area);
 
-    public ServiceResult<WorkOrder> GetById(int id)
+    public async Task<IReadOnlyList<WorkOrder>> GetAllAsync(WorkOrderFilter filter, CancellationToken ct)
     {
-        // SELECT … FROM work_orders AS w LEFT JOIN users AS u … WHERE w.id = @id LIMIT 1
-        var workOrder = db.WorkOrders
-            .AsNoTracking()
-            .Include(w => w.Assignee)
-            .FirstOrDefault(w => w.Id == id);
+        var query = WithDetails().AsNoTracking();
+        if (filter.Status is { } status)
+            query = query.Where(w => w.Status == status);
+        if (filter.EquipmentId is { } equipmentId)
+            query = query.Where(w => w.EquipmentId == equipmentId);
+        if (filter.AssigneeId is { } assigneeId)
+            query = query.Where(w => w.AssigneeUserId == assigneeId);
+
+        return await query.OrderByDescending(w => w.CreatedAt)
+            .ThenByDescending(w => w.Id)
+            .ToListAsync(ct);
+    }
+
+    public async Task<ServiceResult<WorkOrder>> GetByIdAsync(int id, CancellationToken ct)
+    {
+        var workOrder = await WithDetails().AsNoTracking().FirstOrDefaultAsync(w => w.Id == id, ct);
 
         return workOrder is null
             ? ServiceResult<WorkOrder>.NotFound($"Заявка {id} не найдена")
             : ServiceResult<WorkOrder>.Ok(workOrder);
     }
 
-    public ServiceResult<WorkOrder> Create(CreateWorkOrderRequest request, int currentUserId, bool simulateFailure = false)
+    public async Task<ServiceResult<WorkOrder>> CreateAsync(CreateWorkOrderRequest request, int currentUserId, bool simulateFailure, CancellationToken ct)
     {
         // Формат полей уже проверен атрибутами DTO ([ApiController] → 400). Здесь — правила со справочниками из БД.
         var equipmentId = request.EquipmentId!.Value;
-        if (!db.Equipment.Any(e => e.Id == equipmentId))
+        var equipment = await db.Equipment.Include(e => e.Area).FirstOrDefaultAsync(e => e.Id == equipmentId, ct);
+        if (equipment is null)
         {
             return ServiceResult<WorkOrder>.Invalid("equipmentId", "Оборудование с таким id не найдено");
         }
 
-        var author = db.Users.AsNoTracking().FirstOrDefault(u => u.Id == currentUserId);
+        var author = await db.Users.FirstOrDefaultAsync(u => u.Id == currentUserId, ct);
         if (author is null || (author.Role != UserRoles.Foreman && author.Role != UserRoles.Mechanic))
         {
             // Вторая линия защиты: [Authorize(Roles = …)] на контроллере уже отсекает другие роли.
@@ -65,10 +72,12 @@ public class EfWorkOrderService(AppDbContext db, ILogger<EfWorkOrderService> log
         var workOrder = new WorkOrder
         {
             // id не задаём: его выдаёт PostgreSQL (identity), EF прочитает его после INSERT.
-            Number = NextNumber(now.Year),
+            Number = await NextNumberAsync(now.Year, ct),
             Title = request.Title!.Trim(),
             Description = request.Description!.Trim(),
             Status = WorkOrderStatuses.New,   // всегда New, клиент статус не задаёт
+            Equipment = equipment,
+            CreatedBy = author,
             EquipmentId = equipmentId,
             CreatedByUserId = currentUserId,
             AssigneeUserId = null,            // исполнителя назначат отдельным PATCH
@@ -79,7 +88,7 @@ public class EfWorkOrderService(AppDbContext db, ILogger<EfWorkOrderService> log
         db.WorkOrders.Add(workOrder);
         try
         {
-            db.SaveChanges(); // INSERT INTO work_orders (…) VALUES (…) RETURNING id
+            await db.SaveChangesAsync(ct); // INSERT INTO work_orders (…) VALUES (…) RETURNING id
         }
         catch (DbUpdateException ex) when (IsUniqueViolation(ex, NumberUniqueConstraint))
         {
@@ -94,23 +103,23 @@ public class EfWorkOrderService(AppDbContext db, ILogger<EfWorkOrderService> log
         return ServiceResult<WorkOrder>.Ok(workOrder);
     }
 
-    public ServiceResult<WorkOrder> Assign(int id, int assigneeUserId, int currentUserId)
+    public async Task<ServiceResult<WorkOrder>> AssignAsync(int id, int assigneeUserId, int currentUserId, CancellationToken ct)
     {
         // ФТ-9: назначает только механик цеха. Вторая линия защиты после [Authorize(Roles = "Mechanic")].
-        var current = db.Users.AsNoTracking().FirstOrDefault(u => u.Id == currentUserId);
+        var current = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == currentUserId, ct);
         if (current?.Role != UserRoles.Mechanic)
         {
             return ServiceResult<WorkOrder>.Forbidden("Назначать исполнителя может только механик цеха");
         }
 
-        var assignee = db.Users.FirstOrDefault(u => u.Id == assigneeUserId);
+        var assignee = await db.Users.FirstOrDefaultAsync(u => u.Id == assigneeUserId, ct);
         if (assignee is null || assignee.Role != UserRoles.Fitter)
         {
             return ServiceResult<WorkOrder>.Invalid("assigneeUserId", "Пользователь не найден или не является слесарем-ремонтником");
         }
 
         // Без AsNoTracking: EF следит за загруженной строкой и в SaveChanges отправит UPDATE только изменённых столбцов.
-        var workOrder = db.WorkOrders.FirstOrDefault(w => w.Id == id);
+        var workOrder = await WithDetails().FirstOrDefaultAsync(w => w.Id == id, ct);
         if (workOrder is null)
         {
             return ServiceResult<WorkOrder>.NotFound($"Заявка {id} не найдена");
@@ -125,21 +134,19 @@ public class EfWorkOrderService(AppDbContext db, ILogger<EfWorkOrderService> log
         workOrder.AssigneeUserId = assigneeUserId;
         workOrder.Assignee = assignee;
         workOrder.UpdatedAt = DateTimeOffset.UtcNow;
-        db.SaveChanges(); // UPDATE work_orders SET assignee_user_id = …, updated_at = … WHERE id = …
+        await db.SaveChangesAsync(ct); // UPDATE work_orders SET assignee_user_id = …, updated_at = … WHERE id = …
         return ServiceResult<WorkOrder>.Ok(workOrder);
     }
 
-    public ServiceResult<WorkOrder> ChangeStatus(int id, string newStatus, int currentUserId)
+    public async Task<ServiceResult<WorkOrder>> ChangeStatusAsync(int id, string newStatus, int currentUserId, CancellationToken ct)
     {
-        var workOrder = db.WorkOrders
-            .Include(w => w.Assignee)
-            .FirstOrDefault(w => w.Id == id);
+        var workOrder = await WithDetails().FirstOrDefaultAsync(w => w.Id == id, ct);
         if (workOrder is null)
         {
             return ServiceResult<WorkOrder>.NotFound($"Заявка {id} не найдена");
         }
 
-        var user = db.Users.AsNoTracking().FirstOrDefault(u => u.Id == currentUserId);
+        var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == currentUserId, ct);
         if (user is null)
         {
             return ServiceResult<WorkOrder>.Forbidden(NoRights);
@@ -153,7 +160,7 @@ public class EfWorkOrderService(AppDbContext db, ILogger<EfWorkOrderService> log
 
         workOrder.Status = newStatus;
         workOrder.UpdatedAt = DateTimeOffset.UtcNow;
-        db.SaveChanges(); // UPDATE work_orders SET status = …, updated_at = … WHERE id = …
+        await db.SaveChangesAsync(ct); // UPDATE work_orders SET status = …, updated_at = … WHERE id = …
         return ServiceResult<WorkOrder>.Ok(workOrder);
     }
 
@@ -197,14 +204,14 @@ public class EfWorkOrderService(AppDbContext db, ILogger<EfWorkOrderService> log
     // Следующий номер ЗР-ГГГГ-NNNN за текущий год.
     // SELECT number FROM work_orders WHERE number LIKE 'ЗР-2026-%' ORDER BY number DESC LIMIT 1
     // Номера дополнены нулями до 4 цифр, поэтому строковая сортировка совпадает с числовой.
-    private string NextNumber(int year)
+    private async Task<string> NextNumberAsync(int year, CancellationToken ct)
     {
         var prefix = $"ЗР-{year}-";
-        var last = db.WorkOrders
+        var last = await db.WorkOrders
             .Where(w => w.Number.StartsWith(prefix))
             .OrderByDescending(w => w.Number)
             .Select(w => w.Number)
-            .FirstOrDefault();
+            .FirstOrDefaultAsync(ct);
 
         var next = last is not null && int.TryParse(last[prefix.Length..], out var n) ? n + 1 : 1;
         return $"{prefix}{next:D4}";

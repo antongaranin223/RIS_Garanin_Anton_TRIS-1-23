@@ -102,14 +102,16 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             // Человеческий номер уникален: повтор → ошибка 23505, сервис превращает её в 409.
             e.HasIndex(w => w.Number).IsUnique().HasDatabaseName("work_orders_number_key");
             // зачем: фильтр списка по статусу и сводка начальника цеха (ФТ-11)
-            e.HasIndex(w => w.Status).HasDatabaseName("work_orders_status_idx");
+            e.HasIndex(w => new { w.Status, w.CreatedAt, w.Id })
+                .IsDescending(false, true, true)
+                .HasDatabaseName("work_orders_status_created_at_idx");
             // зачем: фильтр по станку и JOIN заявок с оборудованием
             e.HasIndex(w => w.EquipmentId).HasDatabaseName("work_orders_equipment_id_idx");
             // зачем: «Мои заявки» слесаря (ФТ-12)
             e.HasIndex(w => w.AssigneeUserId).HasDatabaseName("work_orders_assignee_user_id_idx");
             // зачем: сортировка «новые сверху» (ORDER BY created_at DESC)
-            e.HasIndex(w => w.CreatedAt).IsDescending().HasDatabaseName("work_orders_created_at_idx");
-            // EF сам добавляет индекс на каждый FK; в schema.sql его не было — даём понятное имя.
+            e.HasIndex(w => w.CreatedAt).IsDescending(true).HasDatabaseName("work_orders_created_at_idx");
+            // Поиск заявок автора.
             e.HasIndex(w => w.CreatedByUserId).HasDatabaseName("work_orders_created_by_user_id_idx");
 
             e.HasOne(w => w.Equipment).WithMany()

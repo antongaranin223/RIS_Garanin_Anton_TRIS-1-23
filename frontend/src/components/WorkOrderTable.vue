@@ -7,8 +7,6 @@ const props = defineProps({
   items: { type: Array, required: true },
   // Текущий пользователь { id, role } — чтобы показать только подходящие кнопки.
   user: { type: Object, required: true },
-  // Оборудование по id → { inventoryNumber, name, areaName } для подписи вместо голого equipmentId.
-  equipmentById: { type: Object, default: () => ({}) },
   // Слесари для «Назначить» (загружаются только механику цеха).
   fitters: { type: Array, default: () => [] },
   // id заявки, по которой идёт запрос: её кнопки заблокированы.
@@ -48,8 +46,7 @@ function canCancel(w) {
   return props.user.role === 'Mechanic' || (props.user.role === 'Foreman' && w.createdByUserId === props.user.id)
 }
 
-function equipmentLabel(id) {
-  const e = props.equipmentById[id]
+function equipmentLabel({ equipment: e, equipmentId: id }) {
   return e ? `${e.inventoryNumber} · ${e.name}` : `id ${id}`
 }
 
@@ -86,9 +83,9 @@ function onAssign(w) {
           <p class="description">{{ item.description }}</p>
         </td>
         <td>
-          {{ equipmentLabel(item.equipmentId) }}
-          <span v-if="equipmentById[item.equipmentId]" class="id">
-            {{ equipmentById[item.equipmentId].areaName }}
+          {{ equipmentLabel(item) }}
+          <span v-if="item.equipment" class="id">
+            {{ item.equipment.areaName }}
           </span>
         </td>
         <td>{{ item.assignee ? item.assignee.fullName : '—' }}</td>

@@ -1,5 +1,6 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import WorkOrderTable from '../components/WorkOrderTable.vue'
 import { workOrders } from '../workOrdersStore.js'
 import {
@@ -8,15 +9,13 @@ import {
   errorMessage,
   getWorkOrders,
 } from '../api/workOrders.js'
-import { getEquipment, getFitters } from '../api/reference.js'
+import { getFitters } from '../api/reference.js'
 import { currentUser } from '../api/session.js'
 
 // Одно состояние экрана вместо трёх флагов: 'loading' | 'empty' | 'data' | 'error'.
 const screen = ref('loading')
 const errorText = ref('')
 
-// Справочники для подписей и для «Назначить».
-const equipmentById = ref({})
 const fitters = ref([])
 
 // Действие над строкой: какая заявка сейчас отправляется и какие отказы показать у строк.
@@ -24,27 +23,23 @@ const busyId = ref(null)
 const rowErrors = ref({})
 const notice = ref('')
 
-// Фильтры списка (на клиенте): статус для начальника цеха (ФТ-11), «Мои заявки» для слесаря (ФТ-12).
-const statusFilter = ref('')
-const onlyMine = ref(false)
+const route = useRoute()
+const router = useRouter()
 const isFitter = computed(() => currentUser.value?.role === 'Fitter')
+const filters = computed(() => {
+  const { status, equipmentId, mine } = route.query
+  return {
+    ...(status && { status }),
+    ...(equipmentId && { equipmentId }),
+    ...(mine === 'true' && { mine }),
+  }
+})
 
-const visible = computed(() =>
-  workOrders.value.filter(
-    (w) =>
-      (!statusFilter.value || w.status === statusFilter.value) &&
-      (!onlyMine.value || w.assigneeUserId === currentUser.value.id),
-  ),
-)
+function setFilter(key, value) {
+  router.push({ query: { ...route.query, [key]: value || undefined } })
+}
 
 async function loadReferences() {
-  // Справочники не обязательны для списка: если не загрузились, в строке будет «id 3» вместо названия.
-  try {
-    const equipment = await getEquipment()
-    equipmentById.value = Object.fromEntries(equipment.map((e) => [e.id, e]))
-  } catch {
-    equipmentById.value = {}
-  }
   if (currentUser.value?.role === 'Mechanic') {
     try {
       fitters.value = await getFitters()
@@ -54,20 +49,29 @@ async function loadReferences() {
   }
 }
 
+let pending
+onUnmounted(() => pending?.abort())
+
 async function load() {
+  pending?.abort()
+  const controller = new AbortController()
+  pending = controller
   screen.value = 'loading'
   errorText.value = ''
   try {
-    workOrders.value = await getWorkOrders()
+    const rows = await getWorkOrders(filters.value, controller.signal)
+    if (controller.signal.aborted) return
+    workOrders.value = rows
     screen.value = workOrders.value.length === 0 ? 'empty' : 'data'
   } catch (error) {
+    if (controller.signal.aborted) return
     errorText.value = errorMessage(error)
     screen.value = 'error'
   }
 }
 
 // Общий путь для «Назначить», «В ремонт», «Выполнена», «Отменить»:
-// запрос → заменить строку ответом сервера (статус, исполнитель, updatedAt) или показать отказ у строки.
+// запрос → обновить список с текущими фильтрами или показать отказ у строки.
 async function act(id, request, doneText) {
   if (busyId.value !== null) return
   busyId.value = id
@@ -75,8 +79,7 @@ async function act(id, request, doneText) {
   rowErrors.value = { ...rowErrors.value, [id]: '' }
   try {
     const updated = await request()
-    const index = workOrders.value.findIndex((w) => w.id === id)
-    if (index !== -1) workOrders.value[index] = updated
+    await load()
     notice.value = `${updated.number}: ${doneText}`
   } catch (error) {
     // 403 — «Нет прав на изменение этой заявки…» (ФТ-8), 409 — недопустимый переход: текст сервера.
@@ -101,20 +104,18 @@ function onStatus(id, status) {
   act(id, () => changeWorkOrderStatus(id, status), statusDone[status])
 }
 
-onMounted(() => {
-  loadReferences()
-  load()
-})
+onMounted(loadReferences)
+watch(filters, load, { immediate: true })
 </script>
 
 <template>
   <main>
     <h1>Заявки на ремонт</h1>
 
-    <div v-if="screen === 'data'" class="filters">
+    <div class="filters">
       <label>
         Статус
-        <select v-model="statusFilter">
+        <select :value="filters.status || ''" @change="setFilter('status', $event.target.value)">
           <option value="">все</option>
           <option value="New">Новая</option>
           <option value="InProgress">В ремонте</option>
@@ -122,8 +123,13 @@ onMounted(() => {
           <option value="Cancelled">Отменена</option>
         </select>
       </label>
+      <label>
+        ID оборудования
+        <input type="number" min="1" :value="filters.equipmentId || ''"
+          @change="setFilter('equipmentId', $event.target.value)" />
+      </label>
       <label v-if="isFitter" class="mine">
-        <input v-model="onlyMine" type="checkbox" />
+        <input :checked="!!filters.mine" @change="setFilter('mine', $event.target.checked && 'true')" type="checkbox" />
         Мои заявки
       </label>
       <button type="button" @click="load">Обновить</button>
@@ -134,25 +140,23 @@ onMounted(() => {
     <p v-if="screen === 'loading'" class="state" role="status" aria-live="polite">Загрузка…</p>
 
     <div v-else-if="screen === 'empty'" class="state">
-      <p>Заявок пока нет.</p>
+      <p v-if="Object.keys(filters).length">По выбранным фильтрам заявок нет.</p>
+      <p v-else>Заявок пока нет.</p>
       <router-link v-if="['Foreman', 'Mechanic'].includes(currentUser?.role)" to="/new">
-        Создать первую заявку
+        Создать заявку
       </router-link>
     </div>
 
     <template v-else-if="screen === 'data'">
       <WorkOrderTable
-        v-if="visible.length > 0"
-        :items="visible"
+        :items="workOrders"
         :user="currentUser"
-        :equipment-by-id="equipmentById"
         :fitters="fitters"
         :busy-id="busyId"
         :row-errors="rowErrors"
         @assign="onAssign"
         @status="onStatus"
       />
-      <p v-else class="state">По выбранному фильтру заявок нет.</p>
     </template>
 
     <div v-else class="state state-error" role="alert">
@@ -175,6 +179,10 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.filters input[type="number"] {
+  width: 7em;
 }
 
 .mine input {

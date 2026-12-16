@@ -5,8 +5,9 @@ import { request } from './http.js'
 export { ApiError, errorMessage, USE_MOCK } from './http.js'
 
 // GET /api/work-orders → массив заявок (или []). Нужен вход, иначе 401.
-export function getWorkOrders() {
-  return request('/api/work-orders')
+export function getWorkOrders(filters = {}, signal) {
+  const query = new URLSearchParams(filters)
+  return request(query.size ? `/api/work-orders?${query}` : '/api/work-orders', { signal })
 }
 
 // POST /api/work-orders → созданная заявка с id, number и status из ответа сервера.

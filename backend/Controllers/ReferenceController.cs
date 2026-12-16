@@ -19,12 +19,12 @@ public class ReferenceController(AppDbContext db) : ControllerBase
     [HttpGet("equipment")]
     [ProducesResponseType<IEnumerable<EquipmentResponse>>(StatusCodes.Status200OK)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
-    public IEnumerable<EquipmentResponse> GetEquipment() =>
+    public Task<List<EquipmentResponse>> GetEquipment(CancellationToken ct) =>
         db.Equipment
             .AsNoTracking()
             .OrderBy(e => e.InventoryNumber)
             .Select(e => new EquipmentResponse(e.Id, e.InventoryNumber, e.Name, e.AreaId, e.Area!.Name))
-            .ToList();
+            .ToListAsync(ct);
 
     // GET /api/users?role=Fitter → слесари для «Назначить». Нужен только механику цеха (ФТ-4), остальным — 403.
     [HttpGet("users")]
@@ -33,7 +33,7 @@ public class ReferenceController(AppDbContext db) : ControllerBase
     [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
-    public ActionResult<IEnumerable<UserListItemResponse>> GetUsers([FromQuery] string? role)
+    public async Task<ActionResult<IEnumerable<UserListItemResponse>>> GetUsers([FromQuery] string? role, CancellationToken ct)
     {
         if (role is not null && !UserRoles.All.Contains(role))
         {
@@ -41,11 +41,11 @@ public class ReferenceController(AppDbContext db) : ControllerBase
             return ValidationProblem(title: Backend.Infrastructure.ValidationResponses.Title, modelStateDictionary: ModelState);
         }
 
-        return Ok(db.Users
+        return Ok(await db.Users
             .AsNoTracking()
             .Where(u => role == null || u.Role == role)
             .OrderBy(u => u.FullName)
             .Select(u => new UserListItemResponse(u.Id, u.FullName, u.Role))
-            .ToList());
+            .ToListAsync(ct));
     }
 }

@@ -1,17 +1,30 @@
-// Mock — учебная замена ASP.NET Core Web API, пока сервера на C# нет.
-// Повторяет контракт docs/api-contract.md: GET /api/work-orders → 200, POST /api/work-orders → 201 / 400.
-// Каждая функция возвращает { ok, status, data } — то же, что сервер отдал бы по HTTP.
-//
-// Страницы этот файл НЕ импортируют. Его подключает dev-сервер Vite (vite.config.js),
-// поэтому запросы к mock — настоящие HTTP-запросы, их видно в F12 → Network.
-// Данные живут в памяти процесса npm run dev: после F5 сохраняются, после перезапуска Vite — сбрасываются.
+import { equipment, users } from './mockReference.js'
 
-const DELAY_MS = 500
+const statuses = ['New', 'InProgress', 'Closed', 'Cancelled']
+const equipmentIds = new Set(equipment.map((item) => item.id))
 
-const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+export function problem(status, title, errors) {
+  return { status, data: { status, title, errors } }
+}
 
-// Справочник оборудования: какие equipmentId «существуют на сервере» (ФТ-3).
-const equipmentIds = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+export function invalid(field, message) {
+  return problem(400, 'Ошибка проверки полей', { [field]: [message] })
+}
+
+function shortUser(id) {
+  const user = users.find((item) => item.id === id)
+  return user ? { id, fullName: user.fullName } : null
+}
+
+function details(order) {
+  const { id, name, inventoryNumber, areaName } = equipment.find((e) => e.id === order.equipmentId)
+  return {
+    ...order,
+    equipment: { id, name, inventoryNumber, areaName },
+    createdBy: shortUser(order.createdByUserId),
+    assignee: shortUser(order.assigneeUserId),
+  }
+}
 
 const workOrders = [
   {
@@ -21,7 +34,7 @@ const workOrders = [
     equipmentId: 3,
     description: 'После смены инструмента шпиндель не стартует, на пульте ошибка E-12. Станок остановлен.',
     status: 'New',
-    assignee: null,
+    assigneeUserId: null,
   },
   {
     id: 2,
@@ -30,7 +43,7 @@ const workOrders = [
     equipmentId: 7,
     description: 'Под прессом лужа масла, давление в гидросистеме падает через 10 минут работы.',
     status: 'InProgress',
-    assignee: { id: 5, fullName: 'Петров С. И.' },
+    assigneeUserId: 5,
   },
   {
     id: 3,
@@ -39,9 +52,12 @@ const workOrders = [
     equipmentId: 12,
     description: 'Замена масла и фильтров по наработке 2000 часов.',
     status: 'Closed',
-    assignee: { id: 6, fullName: 'Сидоров В. А.' },
+    assigneeUserId: 6,
   },
-]
+].reverse().map((order) => {
+  const date = new Date(Date.UTC(2026, 0, order.id)).toISOString()
+  return { ...order, createdByUserId: 1, createdAt: date, updatedAt: date }
+})
 
 let nextId = 4
 
@@ -49,12 +65,6 @@ let nextId = 4
 function makeNumber(id) {
   return `ЗР-${new Date().getFullYear()}-${String(id).padStart(4, '0')}`
 }
-
-const serverError = () => ({
-  ok: false,
-  status: 500,
-  data: { status: 500, title: 'Внутренняя ошибка сервера (учебный флаг force500)' },
-})
 
 // Те же правила, что на клиенте, плюс проверка, что оборудование есть в справочнике.
 function validate(body) {
@@ -75,36 +85,68 @@ function validate(body) {
   return errors
 }
 
-// GET /api/work-orders
-export async function mockList({ force500 = false, empty = false } = {}) {
-  await delay(DELAY_MS)
-  if (force500) return serverError()
-  // Новые заявки — первыми; пустой список — это 200 и [], а не 404.
-  const data = empty ? [] : [...workOrders].reverse()
-  return { ok: true, status: 200, data }
+export function mockList(query, user, empty) {
+  const status = query.get('status')?.trim()
+  const equipmentId = query.get('equipmentId')?.trim()
+  const mine = query.get('mine')?.toLowerCase()
+  if (status && !statuses.includes(status)) return invalid('status', 'Неизвестный статус')
+  if (equipmentId && (!/^[+-]?\d+$/.test(equipmentId) || +equipmentId > 2147483647 || +equipmentId < -2147483648))
+    return invalid('equipmentId', 'Укажите целое число')
+  if (mine != null && !['true', 'false'].includes(mine)) return invalid('mine', 'Укажите true или false')
+  const rows = empty ? [] : workOrders.filter((w) =>
+    (!status || w.status === status) &&
+    (!equipmentId || w.equipmentId === Number(equipmentId)) &&
+    (mine !== 'true' || w.assigneeUserId === user.id))
+  return { status: 200, data: rows.map(details) }
 }
 
-// POST /api/work-orders
-export async function mockCreate(body, { force500 = false } = {}) {
-  await delay(DELAY_MS)
-  if (force500) return serverError()
+export function mockCreate(body, user) {
+  if (!['Foreman', 'Mechanic'].includes(user.role)) return problem(403, 'Нет прав на создание заявки')
+  const errors = validate(body)
+  if (Object.keys(errors).length) return problem(400, 'Ошибка проверки полей', errors)
 
-  const errors = validate(body ?? {})
-  if (Object.keys(errors).length > 0) {
-    return { ok: false, status: 400, data: { status: 400, title: 'Ошибка проверки полей', errors } }
+  const id = nextId++
+  const now = new Date().toISOString()
+  const order = {
+    id, number: makeNumber(id), status: 'New',
+    title: body.title.trim(), description: body.description.trim(),
+    equipmentId: body.equipmentId, createdByUserId: user.id, assigneeUserId: null,
+    createdAt: now, updatedAt: now,
   }
+  workOrders.unshift(order)
+  return { status: 201, data: details(order) }
+}
 
-  // id, number, status, assignee определяет сервер; клиент присылает только три поля.
-  const created = {
-    id: nextId,
-    number: makeNumber(nextId),
-    title: body.title.trim(),
-    equipmentId: body.equipmentId,
-    description: body.description.trim(),
-    status: 'New',
-    assignee: null,
+function changeStatus(order, status, user) {
+  if (!statuses.includes(status)) return invalid('status', 'Неизвестный статус')
+  const denied = problem(403, 'Нет прав на изменение этой заявки')
+  if (order.status === 'New' && status === 'Cancelled') {
+    if (user.role !== 'Mechanic' && !(user.role === 'Foreman' && user.id === order.createdByUserId))
+      return denied
+  } else if ((order.status === 'New' && status === 'InProgress') ||
+             (order.status === 'InProgress' && status === 'Closed')) {
+    if (user.role !== 'Fitter') return denied
+    if (!order.assigneeUserId) return problem(409, 'Исполнитель не назначен')
+    if (order.assigneeUserId !== user.id) return denied
+  } else {
+    return problem(409, 'Недопустимый переход статуса')
   }
-  nextId += 1
-  workOrders.push(created)
-  return { ok: true, status: 201, data: created }
+  order.status = status
+}
+
+export function mockOrder(id, action, body, user) {
+  if (action === 'assignee' && user.role !== 'Mechanic') return problem(403, 'Нет прав на назначение')
+  const order = workOrders.find((w) => w.id === id)
+  if (!order) return problem(404, 'Заявка не найдена')
+  if (action === 'assignee') {
+    if (!users.some((u) => u.id === body.assigneeUserId && u.role === 'Fitter'))
+      return invalid('assigneeUserId', 'Выберите слесаря')
+    if (order.status !== 'New') return problem(409, 'Назначить исполнителя можно только новой заявке')
+    order.assigneeUserId = body.assigneeUserId
+  } else if (action === 'status') {
+    const error = changeStatus(order, body.status, user)
+    if (error) return error
+  }
+  if (action) order.updatedAt = new Date().toISOString()
+  return { status: 200, data: details(order) }
 }

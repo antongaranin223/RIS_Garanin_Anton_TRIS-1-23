@@ -33,10 +33,10 @@ public class AuthController(
     [ProducesResponseType<LoginResponse>(StatusCodes.Status200OK)]
     [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
-    public ActionResult<LoginResponse> Login(LoginRequest request)
+    public async Task<ActionResult<LoginResponse>> Login(LoginRequest request, CancellationToken ct)
     {
         var login = request.Login!.Trim();
-        var user = db.Users.FirstOrDefault(u => u.Login == login);
+        var user = await db.Users.FirstOrDefaultAsync(u => u.Login == login, ct);
 
         // Пароль сравнивает библиотека: она берёт соль из хэша, считает PBKDF2 и сравнивает за постоянное время.
         var result = passwordHasher.VerifyHashedPassword(user ?? new AppUser(), user?.PasswordHash ?? DummyHash, request.Password!);
@@ -51,7 +51,7 @@ public class AuthController(
         {
             // Библиотека стала строже (больше итераций) — сохраняем новый хэш того же пароля.
             user.PasswordHash = passwordHasher.HashPassword(user, request.Password!);
-            db.SaveChanges();
+            await db.SaveChangesAsync(ct);
         }
 
         var (token, expiresAt) = tokens.CreateToken(user);
@@ -64,9 +64,9 @@ public class AuthController(
     [Authorize]
     [ProducesResponseType<CurrentUserResponse>(StatusCodes.Status200OK)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
-    public ActionResult<CurrentUserResponse> Me()
+    public async Task<ActionResult<CurrentUserResponse>> Me(CancellationToken ct)
     {
-        var user = db.Users.AsNoTracking().FirstOrDefault(u => u.Id == User.GetUserId());
+        var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == User.GetUserId(), ct);
         // Токен ещё действует, а пользователя уже нет в базе — личность не подтверждена.
         return user is null
             ? Problem(statusCode: StatusCodes.Status401Unauthorized, title: "Пользователь не найден, войдите снова")

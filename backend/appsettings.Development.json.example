@@ -1,0 +1,8 @@
+{
+  "ConnectionStrings": {
+    "Default": "Host=localhost;Port=5432;Database=toir_workshop;Username=postgres;Password={PUT_YOUR_PASSWORD_HERE}"
+  },
+  "Jwt": {
+    "Key": "{SET_VIA_USER_SECRETS}"
+  }
+}

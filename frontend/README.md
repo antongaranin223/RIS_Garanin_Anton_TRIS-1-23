@@ -29,7 +29,7 @@ npm run build            # собрать в dist/ (в Git не хранится
 | `VITE_USE_MOCK` в `frontend/.env` | Куда уходят запросы |
 |-----------------------------------|---------------------|
 | `false` (рабочий режим, ЛР12) | `${VITE_API_BASE_URL}/api/…` = `http://localhost:5000/api/…` — ASP.NET Core Web API, вход и права проверяет сервер |
-| `true` | `http://localhost:5173/api/work-orders` — учебный mock в dev-сервере Vite (`vite-mock-api.js` → `src/api/mockWorkOrders.js`); входа и справочников в mock нет, поэтому дальше экрана входа не пройти (см. `docs/known-defects.md`) |
+| `true` | `/api/*` на dev-сервере Vite. Вход, справочники и заявки работают без ASP.NET и БД. Учебные логины и пароль см. в [README](../README.md). |
 
 После правки `.env` перезапустите `npm run dev`: Vite читает его только при старте.
 
@@ -52,7 +52,7 @@ Mock отвечает с задержкой 0,5 с настоящими HTTP-к�
 ## Файлы
 
 ```text
-vite-mock-api.js           ← плагин Vite: отдаёт mock на /api/work-orders (только npm run dev)
+vite-mock-api.js           ← плагин Vite: отдаёт mock на /api/* (только npm run dev)
 .env.example               ← VITE_API_BASE_URL=http://localhost:5000, VITE_USE_MOCK=false
 src/
 ├── main.js                ← createApp, app.use(router), mount
@@ -66,7 +66,8 @@ src/
 │   ├── auth.js            ← login(), logout()
 │   ├── workOrders.js      ← getWorkOrders, createWorkOrder, assignWorkOrder, changeWorkOrderStatus
 │   ├── reference.js       ← getEquipment, getFitters (справочники для формы и «Назначить»)
-│   └── mockWorkOrders.js  ← учебный «сервер»: задержка, 200 / 201 / 400 / 500
+│   ├── mockReference.js   ← оборудование и пользователи стенда
+│   └── mockWorkOrders.js  ← фильтры, создание, назначение и статусы
 ├── assets/main.css        ← общие стили
 ├── components/
 │   ├── AppHeader.vue      ← название, меню, ФИО и роль вошедшего, «Выйти»

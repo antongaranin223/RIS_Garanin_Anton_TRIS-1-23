@@ -4,7 +4,7 @@ import { clearSession, getToken } from './session.js'
 
 // Единственный переключатель источника данных — VITE_USE_MOCK в frontend/.env (после правки перезапустить npm run dev).
 //   false (рабочий режим, ЛР12) — настоящий ASP.NET Core Web API по адресу VITE_API_BASE_URL (порт 5000);
-//   true  — учебный mock ЛР6 (src/api/mockWorkOrders.js) на dev-сервере Vite. Входа и справочников в mock нет.
+//   true  — учебный mock ЛР6 (src/api/mockWorkOrders.js) на dev-сервере Vite.
 export const USE_MOCK = import.meta.env.VITE_USE_MOCK === 'true'
 
 export const baseUrl = USE_MOCK ? '' : (import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:5000')
